@@ -6,6 +6,7 @@
 // C++ includes. (C namespace)
 #include <cstdio>
 #include <cstring>
+#include <chrono>
 
 #include <fstream>
 
@@ -31,7 +32,7 @@ int do_fullreset_cmd(ISNitro* connected_isne) {
 	// Full Reset: Wipe the first 32 KB of EMULATOR memory and reset the system.
 	uint8_t *zerobytes = new uint8_t[BUFFER_SIZE_FULLRESET];
 	int ret = connected_isne->writeEmulationMemory(1, 0, zerobytes, BUFFER_SIZE_FULLRESET);
-	delete zerobytes;
+	delete[] zerobytes;
 	if(ret < 0)
 		return ret;
 	return connected_isne->fullReset();
@@ -52,7 +53,7 @@ int do_dump_isne_fw_out_cmd(ISNitro* connected_isne, std::string out_filepath) {
 	int ret = connected_isne->readNECMemory(0, buffer, BUFFER_SIZE_DUMP_ISNE_FW);
 	if(ret) {
 		fprintf(stderr, "Read failure");
-		delete buffer;
+		delete[] buffer;
 		return ret;
 	}
 
@@ -60,7 +61,7 @@ int do_dump_isne_fw_out_cmd(ISNitro* connected_isne, std::string out_filepath) {
 	fs.write((const char*)buffer, BUFFER_SIZE_DUMP_ISNE_FW);
 	fs.close();
 
-	delete buffer;
+	delete[] buffer;
 	return ret;
 }
 
@@ -231,7 +232,157 @@ int do_dump_ds_ipl_fw_out_cmd(ISNitro* connected_isne, std::string out_filepath,
 
 	if(buffer_save != NULL)
 		delete buffer_save;
-	delete buffer;
+	delete[] buffer;
+	return ret;
+}
+
+static int do_launch_cart_slot1_cmd_handshake_start(ISNitro* connected_isne) {
+	int ret = 0;
+	uint8_t base_data[0x10];
+	memset(base_data, 0, sizeof(base_data));
+
+	const uint32_t word_known = 0xDEADB00F;
+
+	write_le32(base_data, word_known);
+	write_le32(base_data + 4, word_known);
+	ret = connected_isne->writeEmulationMemory(2, 0, base_data, sizeof(base_data));
+	if(ret) {
+		fprintf(stderr, "Write failure");
+		return ret;
+	}
+	return ret;
+}
+
+static int acknowledge_command_target_launch_cart_slot1(ISNitro* connected_isne, uint32_t command_read) {
+	uint8_t base_data[0x10];
+	memset(base_data, 0, sizeof(base_data));
+
+	write_le32(base_data + 4, ~command_read);
+	int ret = connected_isne->writeEmulationMemory(2, 0, base_data, sizeof(base_data));
+	if(ret) {
+		fprintf(stderr, "Write failure");
+		return ret;
+	}
+	return ret;
+}
+
+static int reset_slot1_launch_cart_slot1(ISNitro* connected_isne) {
+	int ret = 0;
+	ret = connected_isne->changeSlot1Emulation(true);
+	if(ret) {
+		fprintf(stderr, "Slot 1 emu on failure");
+		return ret;
+	}
+	ret = connected_isne->setSlotPower(1, false);
+	if(ret) {
+		fprintf(stderr, "Slot 1 off failure");
+		return ret;
+	}
+	sleep(1);
+	ret = connected_isne->setSlotPower(1, true);
+	if(ret) {
+		fprintf(stderr, "Slot 1 on failure");
+		return ret;
+	}
+	ret = connected_isne->changeSlot1Emulation(false);
+	if(ret) {
+		fprintf(stderr, "Slot 1 emu off failure");
+		return ret;
+	}
+	return ret;
+}
+
+static int process_command_target_launch_cart_slot1(ISNitro* connected_isne, uint32_t command_read, bool* has_ended, bool* processed_something) {
+	int ret = 0;
+	*processed_something = true;
+
+	const uint32_t command_end = 0xAB052302;
+	const uint32_t command_reset_slot1 = 0xAA032201;
+
+	switch(command_read) {
+		case command_end:
+			printf("Target side asked to stop.\n");
+
+			*has_ended = true;
+
+			ret = acknowledge_command_target_launch_cart_slot1(connected_isne, command_read);
+			if(ret)
+				return ret;
+			break;
+		case command_reset_slot1:
+			printf("Target side asked to reset slot.\n");
+
+			ret = reset_slot1_launch_cart_slot1(connected_isne);
+			if(ret)
+				return ret;
+
+			ret = acknowledge_command_target_launch_cart_slot1(connected_isne, command_read);
+			if(ret)
+				return ret;
+			break;
+		default:
+			*processed_something = false;
+			break;
+	}
+	return ret;
+}
+
+static int do_launch_cart_slot1_cmd_host_support(ISNitro* connected_isne) {
+	int ret = 0;
+	uint8_t base_data[0x10];
+	memset(base_data, 0, sizeof(base_data));
+
+	printf("Waiting for target side...\n");
+
+	const double timeout_command = 60.0;
+	const uint32_t answer_known = 0xDEADBEEF;
+	auto start_time = std::chrono::high_resolution_clock::now();
+	while(read_le32(base_data) != answer_known) {
+		ret = connected_isne->readNECMemory(0x0F800000, base_data, sizeof(base_data));
+		if(ret) {
+			fprintf(stderr, "Read failure");
+			return ret;
+		}
+		auto curr_time = std::chrono::high_resolution_clock::now();
+		const std::chrono::duration<double> diff = curr_time - start_time;
+		if(diff.count() > timeout_command) {
+			printf("Target side hasn't answered. Closing...\n");
+			return ret;
+		}
+	}
+
+	printf("Target side answered.\n");
+
+	write_le32(base_data + 4, ~answer_known);
+	ret = connected_isne->writeEmulationMemory(2, 0, base_data, sizeof(base_data));
+	if(ret) {
+		fprintf(stderr, "Write failure");
+		return ret;
+	}
+
+	const double timeout_reminder = 60.0;
+	start_time = std::chrono::high_resolution_clock::now();
+	bool has_ended = false;
+	bool processed_something = false;
+	while(!has_ended) {
+		ret = connected_isne->readNECMemory(0x0F800000, base_data, sizeof(base_data));
+		if(ret) {
+			fprintf(stderr, "Read failure");
+			return ret;
+		}
+		auto curr_time = std::chrono::high_resolution_clock::now();
+		const std::chrono::duration<double> diff = curr_time - start_time;
+		if(diff.count() > timeout_reminder) {
+			printf("Target side hasn't asked anything in a while... Is it still up?\n");
+			start_time = curr_time;
+		}
+		ret = process_command_target_launch_cart_slot1(connected_isne, read_le32(base_data), &has_ended, &processed_something);
+		if(ret)
+			return ret;
+		if(processed_something)
+			start_time = curr_time;
+	}
+
 	return ret;
 }
 
@@ -246,5 +397,11 @@ int do_launch_cart_slot1_cmd(ISNitro* connected_isne, std::string slot1launch_fi
 	ret = connected_isne->changeSlot1Emulation(false);
 	if(ret)
 		return ret;
-	return connected_isne->updateDebugButtonState(false);
+	ret = do_launch_cart_slot1_cmd_handshake_start(connected_isne);
+	if(ret)
+		return ret;
+	ret = connected_isne->updateDebugButtonState(false);
+	if(ret)
+		return ret;
+	return do_launch_cart_slot1_cmd_host_support(connected_isne);
 }
