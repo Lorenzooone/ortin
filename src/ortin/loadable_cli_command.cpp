@@ -524,6 +524,12 @@ void print_help(TCHAR* argv0) {
 	fputs("Syntax: ", stdout);
 	_fputts(argv0, stdout);
 	fputs("\n"
+		"\n"
+		"Extra arguments:\n"
+		"    --serial XXXXXXXX : Specify the serial of the IS Nitro Emulator\n"
+		"                        the program should connect to.", stdout);
+	fputs("\n"
+		"\n"
 		"Supported commands:\n", stdout);
 
 	for(int i = 0; i < get_num_cli_command_t(); i++) {

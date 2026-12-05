@@ -43,6 +43,33 @@
 # define ORTIN_CDECL
 #endif
 
+std::string get_wanted_serial(int* argc, TCHAR *argv[]) {
+	std::string wanted_serial = "";
+
+	// Find --serial
+	int found = -1;
+	for(int i = 1; i < (*argc); i++) {
+		std::string parsed_str = std::string(argv[i]);
+		if(parsed_str == "--serial") {
+			found = i;
+			break;
+		}
+	}
+
+	if((found == -1) || (found == ((*argc) - 1)))
+		return wanted_serial;
+
+	// Store the serial for later...
+	wanted_serial = std::string(argv[found + 1]);
+
+	// Remove --serial XXXXXXXX from the args for later
+	for(int i = found + 2; i < (*argc); i++)
+		argv[i-2] = argv[i];
+	*argc -= 2;
+
+	return wanted_serial;
+}
+
 int ORTIN_CDECL _tmain(int argc, TCHAR *argv[])
 {
 	// Set the C and C++ locales.
@@ -60,6 +87,8 @@ int ORTIN_CDECL _tmain(int argc, TCHAR *argv[])
 #endif
 	putchar('\n');
 
+	std::string wanted_serial = get_wanted_serial(&argc, argv);
+
 	const loadable_cli_command_t* found_cli_cmd = get_cli_command_t_for_command(argc, argv);
 
 	if(found_cli_cmd == NULL)
@@ -74,7 +103,7 @@ int ORTIN_CDECL _tmain(int argc, TCHAR *argv[])
 		return EXIT_FAILURE;
 	}
 
-	ISNitro *nitro = new ISNitro();
+	ISNitro *nitro = new ISNitro(wanted_serial);
 	if ((!nitro) || (!nitro->isOpen())) {
 		fprintf(stderr, "*** ERROR: Unable to open the IS-NITRO unit.\n");
 		libusb_exit(nullptr);

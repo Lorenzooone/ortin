@@ -26,7 +26,7 @@ class ISNitro
 		 *
 		 * @param ctx libusb_context. (nullptr for default)
 		 */
-		ISNitro(libusb_context *ctx = nullptr);
+		ISNitro(std::string wanted_serial = "", libusb_context *ctx = nullptr);
 
 		~ISNitro();
 
@@ -41,6 +41,8 @@ class ISNitro
 		static const uint8_t BULK_EP_IN_3	= 0x83;
 
 	public:
+		void setHandle(void* handle);
+
 		inline bool isOpen(void) const
 		{
 			return (m_device != nullptr);
@@ -290,6 +292,7 @@ class ISNitro
 	protected:
 		libusb_context *m_ctx;
 		libusb_device_handle *m_device;
+		bool is_being_initialized;
 };
 
 #endif /* __ORTIN_ISNITRO_HPP__ */

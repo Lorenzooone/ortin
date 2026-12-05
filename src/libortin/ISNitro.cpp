@@ -30,6 +30,110 @@ using std::unique_ptr;
 
 #define IS_DEVICE_REAL_SERIAL_NUMBER_SIZE 10
 
+#define IS_NITRO_EMULATOR_DEVICE 1
+
+struct is_device_usb_device {
+	std::string name;
+	std::string long_name;
+	uint16_t vid;
+	uint16_t pid;
+	uint16_t default_config;
+	uint16_t default_interface;
+	uint16_t ep_in;
+	uint16_t ep_out;
+	uint16_t product_id;
+	uint16_t manufacturer_id;
+	uint32_t device_type;
+	bool do_pipe_clear_reset;
+};
+
+static const is_device_usb_device usb_is_nitro_emu_common_desc = {
+.name = "ISNE", .long_name = "IS Nitro Emulator",
+.vid = 0x0f6e, .pid = 0x0404,
+.default_config = 1, .default_interface = 0,
+.ep_in = 2 | LIBUSB_ENDPOINT_IN, .ep_out = 1 | LIBUSB_ENDPOINT_OUT,
+.product_id = 2, .manufacturer_id = 1, .device_type = IS_NITRO_EMULATOR_DEVICE,
+.do_pipe_clear_reset = true
+};
+
+static const is_device_usb_device* all_usb_is_device_isne_desc[] = {
+	&usb_is_nitro_emu_common_desc,
+};
+
+// Adapted from MIT cc3dsfs Code
+void libusb_check_and_detach_kernel_driver(void* handle, int interface) {
+	if(handle == NULL)
+		return;
+	libusb_device_handle* in_handle = (libusb_device_handle*)handle;
+	int retval = libusb_kernel_driver_active(in_handle, interface);
+	if(retval == 1)
+		libusb_detach_kernel_driver(in_handle, interface);
+}
+
+// Adapted from MIT cc3dsfs Code
+int libusb_check_and_set_configuration(void* handle, int wanted_configuration) {
+	if(handle == NULL)
+		return LIBUSB_ERROR_OTHER;
+	libusb_device_handle* in_handle = (libusb_device_handle*)handle;
+	int curr_configuration = 0;
+	int result = libusb_get_configuration(in_handle, &curr_configuration);
+	if(result != LIBUSB_SUCCESS)
+		return result;
+	if(curr_configuration != wanted_configuration)
+		result = libusb_set_configuration(in_handle, wanted_configuration);
+	return result;
+}
+
+// Adapted from MIT cc3dsfs Code
+static bool is_device_libusb_setup_connection(libusb_device_handle* handle, const is_device_usb_device* usb_device_desc) {
+	libusb_check_and_detach_kernel_driver(handle, usb_device_desc->default_interface);
+	int result = libusb_check_and_set_configuration(handle, usb_device_desc->default_config);
+	if(result != LIBUSB_SUCCESS)
+		return false;
+	libusb_check_and_detach_kernel_driver(handle, usb_device_desc->default_interface);
+	if(libusb_claim_interface(handle, usb_device_desc->default_interface) != LIBUSB_SUCCESS)
+		return false;
+	if(usb_device_desc->do_pipe_clear_reset) {
+		if(libusb_clear_halt(handle, usb_device_desc->ep_out) != LIBUSB_SUCCESS)
+			return false;
+		if(libusb_clear_halt(handle, usb_device_desc->ep_in) != LIBUSB_SUCCESS)
+			return false;
+	}
+	return true;
+}
+
+// Adapted from MIT cc3dsfs Code
+static int is_device_libusb_find_usable_device(ISNitro* obj, const is_device_usb_device* usb_device_desc, libusb_device *usb_device, libusb_device_descriptor *usb_descriptor, std::string wanted_serial) {
+	libusb_device_handle *handle = NULL;
+	if((usb_descriptor->idVendor != usb_device_desc->vid) || (usb_descriptor->idProduct != usb_device_desc->pid))
+		return LIBUSB_ERROR_NOT_FOUND;
+	if((usb_descriptor->iManufacturer != usb_device_desc->manufacturer_id) || (usb_descriptor->iProduct != usb_device_desc->product_id))
+		return LIBUSB_ERROR_NOT_FOUND;
+	int result = libusb_open(usb_device, &handle);
+	if((result < 0) || (handle == NULL))
+		return result;
+	if(is_device_libusb_setup_connection(handle, usb_device_desc)) {
+		std::string read_serial = "";
+		obj->setHandle(handle);
+		result = obj->getSerial(&read_serial);
+		if(result < 0) {
+			libusb_release_interface(handle, usb_device_desc->default_interface);
+			libusb_close(handle);
+			obj->setHandle(nullptr);
+			return result;
+		}
+		if((wanted_serial != "") && (wanted_serial != read_serial)) {
+			libusb_release_interface(handle, usb_device_desc->default_interface);
+			libusb_close(handle);
+			obj->setHandle(nullptr);
+			return result;
+		}
+	}
+	else
+		libusb_close(handle);
+	return result;
+}
+
 /**
  * Initialize an IS-NITRO unit.
  * TODO: Enumerate IS-NITRO units and allow the user to select one.
@@ -38,46 +142,40 @@ using std::unique_ptr;
  *
  * @param ctx libusb_context. (nullptr for default)
  */
-ISNitro::ISNitro(libusb_context *ctx)
+ISNitro::ISNitro(std::string wanted_serial, libusb_context *ctx)
 	: m_ctx(ctx)
 {
 	// Open an IS-NITRO device.
-	// TODO: This ID is for the IS-NITRO USG model.
-	// Add more IDs for IS-NITRO NTR and IS-TWL?
-	// TODO: Support for multiple IS-NITRO units.
-	m_device = libusb_open_device_with_vid_pid(ctx, 0x0F6E, 0x0404);
-	if (!m_device) {
-		return;
+	this->is_being_initialized = true;
+	
+	libusb_device **usb_devices;
+	ssize_t num_devices = libusb_get_device_list(ctx, &usb_devices);
+	libusb_device_descriptor usb_descriptor{};
+
+	for(ssize_t i = 0; i < num_devices; i++) {
+		int result = libusb_get_device_descriptor(usb_devices[i], &usb_descriptor);
+		if(result < 0)
+			continue;
+		for (size_t j = 0; j < (sizeof(all_usb_is_device_isne_desc) / sizeof(all_usb_is_device_isne_desc[0])); j++) {
+			result = is_device_libusb_find_usable_device(this, all_usb_is_device_isne_desc[j], usb_devices[i], &usb_descriptor, wanted_serial);
+			if (result != LIBUSB_ERROR_NOT_FOUND) {
+				/*
+				if (result == LIBUSB_ERROR_ACCESS)
+					no_access_elems[j] = true;
+				if (result == LIBUSB_ERROR_NOT_SUPPORTED)
+					not_supported_elems[j] = true;
+				*/
+				break;
+			}
+		}
+		if(this->m_device != nullptr)
+			break;
 	}
 
-	// TODO: Error checking.
+	if(num_devices >= 0)
+		libusb_free_device_list(usb_devices, 1);
 
-	// Set the active configuration.
-	int ret = libusb_set_configuration(m_device, 1);
-	if (ret < 0) {
-		// Unable to set the device configuration.
-		libusb_close(m_device);
-		m_device = nullptr;
-		return;
-	}
-
-	// Reset may be needed to avoid timeout errors.
-	ret = libusb_reset_device(m_device);
-	if (ret < 0) {
-		// Unable to reset the device.
-		libusb_close(m_device);
-		m_device = nullptr;
-		return;
-	}
-
-	// Claim the interface.
-	ret = libusb_claim_interface(m_device, 0);
-	if (ret < 0) {
-		// Unable to claim the interface.
-		libusb_close(m_device);
-		m_device = nullptr;
-		return;
-	}
+	this->is_being_initialized = false;
 }
 
 ISNitro::~ISNitro()
@@ -86,6 +184,12 @@ ISNitro::~ISNitro()
 		libusb_release_interface(m_device, 0);
 		libusb_close(m_device);
 	}
+}
+
+void ISNitro::setHandle(void* handle) {
+	if(!this->is_being_initialized)
+		return;
+	this->m_device = (libusb_device_handle*)handle;
 }
 
 /**
