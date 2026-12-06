@@ -527,7 +527,8 @@ void print_help(TCHAR* argv0) {
 		"\n"
 		"Extra arguments:\n"
 		"    --serial XXXXXXXX : Specify the serial of the IS Nitro Emulator\n"
-		"                        the program should connect to.", stdout);
+		"                        the program should connect to.\n"
+		"    --serial all      : Apply the command to all connected units.", stdout);
 	fputs("\n"
 		"\n"
 		"Supported commands:\n", stdout);

@@ -103,7 +103,7 @@ static bool is_device_libusb_setup_connection(libusb_device_handle* handle, cons
 }
 
 // Adapted from MIT cc3dsfs Code
-static int is_device_libusb_find_usable_device(ISNitro* obj, const is_device_usb_device* usb_device_desc, libusb_device *usb_device, libusb_device_descriptor *usb_descriptor, std::string wanted_serial) {
+static int is_device_libusb_find_usable_device(ISNitro* obj, const is_device_usb_device* usb_device_desc, libusb_device *usb_device, libusb_device_descriptor *usb_descriptor, std::string wanted_serial, std::set<std::string>* serials_to_skip) {
 	libusb_device_handle *handle = NULL;
 	if((usb_descriptor->idVendor != usb_device_desc->vid) || (usb_descriptor->idProduct != usb_device_desc->pid))
 		return LIBUSB_ERROR_NOT_FOUND;
@@ -128,6 +128,12 @@ static int is_device_libusb_find_usable_device(ISNitro* obj, const is_device_usb
 			obj->setHandle(nullptr);
 			return result;
 		}
+		if((serials_to_skip != nullptr) && (serials_to_skip->find(read_serial) != serials_to_skip->end())) {
+			libusb_release_interface(handle, usb_device_desc->default_interface);
+			libusb_close(handle);
+			obj->setHandle(nullptr);
+			return result;
+		}
 	}
 	else
 		libusb_close(handle);
@@ -142,11 +148,12 @@ static int is_device_libusb_find_usable_device(ISNitro* obj, const is_device_usb
  *
  * @param ctx libusb_context. (nullptr for default)
  */
-ISNitro::ISNitro(std::string wanted_serial, libusb_context *ctx)
+ISNitro::ISNitro(std::string wanted_serial, std::set<std::string>* serials_to_skip, libusb_context *ctx)
 	: m_ctx(ctx)
 {
 	// Open an IS-NITRO device.
 	this->is_being_initialized = true;
+	this->cached_serial = "";
 	
 	libusb_device **usb_devices;
 	ssize_t num_devices = libusb_get_device_list(ctx, &usb_devices);
@@ -157,7 +164,7 @@ ISNitro::ISNitro(std::string wanted_serial, libusb_context *ctx)
 		if(result < 0)
 			continue;
 		for (size_t j = 0; j < (sizeof(all_usb_is_device_isne_desc) / sizeof(all_usb_is_device_isne_desc[0])); j++) {
-			result = is_device_libusb_find_usable_device(this, all_usb_is_device_isne_desc[j], usb_devices[i], &usb_descriptor, wanted_serial);
+			result = is_device_libusb_find_usable_device(this, all_usb_is_device_isne_desc[j], usb_devices[i], &usb_descriptor, wanted_serial, serials_to_skip);
 			if (result != LIBUSB_ERROR_NOT_FOUND) {
 				/*
 				if (result == LIBUSB_ERROR_ACCESS)
@@ -175,14 +182,18 @@ ISNitro::ISNitro(std::string wanted_serial, libusb_context *ctx)
 	if(num_devices >= 0)
 		libusb_free_device_list(usb_devices, 1);
 
+	if(this->m_device == nullptr)
+		this->cached_serial = "";
+
 	this->is_being_initialized = false;
 }
 
 ISNitro::~ISNitro()
 {
-	if (m_device) {
-		libusb_release_interface(m_device, 0);
-		libusb_close(m_device);
+	if (this->m_device) {
+		libusb_release_interface(this->m_device, 0);
+		libusb_close(this->m_device);
+		this->m_device = nullptr;
 	}
 }
 
@@ -190,6 +201,10 @@ void ISNitro::setHandle(void* handle) {
 	if(!this->is_being_initialized)
 		return;
 	this->m_device = (libusb_device_handle*)handle;
+}
+
+std::string ISNitro::getCachedSerial() {
+	return this->cached_serial;
 }
 
 /**
@@ -326,6 +341,8 @@ int ISNitro::getSerial(std::string* out_str)
 	buffer[IS_DEVICE_REAL_SERIAL_NUMBER_SIZE] = '\0';
 
 	*out_str = std::string((char*)buffer);
+	this->cached_serial = *out_str;
+
 	return ret;
 }
 

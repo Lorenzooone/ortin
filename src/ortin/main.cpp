@@ -67,6 +67,10 @@ std::string get_wanted_serial(int* argc, TCHAR *argv[]) {
 		argv[i-2] = argv[i];
 	*argc -= 2;
 
+	// Make it lowercase
+	std::transform(wanted_serial.begin(), wanted_serial.end(), wanted_serial.begin(),
+    [](unsigned char c){ return std::tolower(c); });
+
 	return wanted_serial;
 }
 
@@ -103,16 +107,61 @@ int ORTIN_CDECL _tmain(int argc, TCHAR *argv[])
 		return EXIT_FAILURE;
 	}
 
-	ISNitro *nitro = new ISNitro(wanted_serial);
-	if ((!nitro) || (!nitro->isOpen())) {
-		fprintf(stderr, "*** ERROR: Unable to open the IS-NITRO unit.\n");
-		libusb_exit(nullptr);
-		return EXIT_FAILURE;
+	const int do_all_num_placeholder = -100;
+	int ret = 0;
+
+	int num_to_do = 1;
+	int num_done = 0;
+
+	if(wanted_serial == "all") {
+		num_to_do = do_all_num_placeholder;
+		wanted_serial = "";
 	}
 
-	int ret = found_cli_cmd->fn(nitro, argc, argv);
+	std::set<std::string> previously_opened = std::set<std::string>();
 
-	delete nitro;
+	while((num_to_do == do_all_num_placeholder) || (num_to_do > 0)) {
+		ISNitro *nitro = new ISNitro(wanted_serial, &previously_opened);
+		if ((!nitro) || (!nitro->isOpen())) {
+			if((num_to_do == do_all_num_placeholder) && (num_done > 0)) {
+				fprintf(stdout, "Cannot open any more units. Closing...\n");
+				break;
+			}
+			fprintf(stderr, "*** ERROR: Unable to open the IS-NITRO unit.\n");
+			libusb_exit(nullptr);
+			return EXIT_FAILURE;
+		}
+
+		fprintf(stdout, "Opened IS Nitro Emulator '%s' with following command:\n", nitro->getCachedSerial().c_str());
+		for(int i = 1; i < argc; i++)
+			fprintf(stdout, "%s ", argv[i]);
+		fprintf(stdout, "\n");
+
+		// While it would be possible to open all of them at the beginning,
+		// some drivers on the Windows side are finnicky with claiming USB
+		// devices.
+		// This is the only way to make sure the program does not
+		// open the same device multiple times...
+		previously_opened.insert(nitro->getCachedSerial());
+
+		ret = found_cli_cmd->fn(nitro, argc, argv);
+
+		delete nitro;
+
+		if(ret < 0) {
+			libusb_exit(nullptr);
+			return ret;
+		}
+
+		if(num_to_do != do_all_num_placeholder)
+			num_to_do -= 1;
+
+		if(num_to_do != 0)
+			fprintf(stdout, "\n");
+
+		num_done += 1;
+	}
+
 	libusb_exit(nullptr);
 	return ret;
 }

@@ -12,6 +12,7 @@
 #include <stdint.h>
 #include <libusb.h>
 #include <string>
+#include <set>
 
 #include "nitro-usb-cmds.h"
 
@@ -26,7 +27,7 @@ class ISNitro
 		 *
 		 * @param ctx libusb_context. (nullptr for default)
 		 */
-		ISNitro(std::string wanted_serial = "", libusb_context *ctx = nullptr);
+		ISNitro(std::string wanted_serial = "", std::set<std::string>* serials_to_skip = nullptr, libusb_context *ctx = nullptr);
 
 		~ISNitro();
 
@@ -42,6 +43,7 @@ class ISNitro
 
 	public:
 		void setHandle(void* handle);
+		std::string getCachedSerial();
 
 		inline bool isOpen(void) const
 		{
@@ -293,6 +295,7 @@ class ISNitro
 		libusb_context *m_ctx;
 		libusb_device_handle *m_device;
 		bool is_being_initialized;
+		std::string cached_serial;
 };
 
 #endif /* __ORTIN_ISNITRO_HPP__ */
